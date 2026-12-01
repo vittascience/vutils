@@ -30,14 +30,12 @@ class ControllerUserAssets
     protected $actions;
     protected $entityManager;
     protected $user;
-    // Actions reachable without a session (anonymous IA pages, llm-interfacer server-to-server calls); any other action requires one.
+    // Actions reachable without a session (anonymous IA pages); any other action requires one.
     protected const PUBLIC_ACTIONS = [
         "adacraft",
         "ai-get",
         "ai-get-imgs",
         "ai-get-sounds",
-        "generative_assets",
-        "update_creation_steps",
         "get_one_creator_generative_assets",
         "get_public_generative_assets_per_page",
         "get_best_assets_of_this_week",
@@ -59,6 +57,11 @@ class ControllerUserAssets
         "put-audio-tts",
         "update-audio-tts",
         "delete-audio-tts",
+    ];
+    // llm-interfacer server-to-server calls, authenticated by VS_NODE_SECRET instead of a session.
+    protected const NODE_ACTIONS = [
+        "generative_assets",
+        "update_creation_steps",
     ];
     protected const ADMIN_ACTIONS = [
         "get_list_of_non_reviewed_generative_assets",
@@ -2071,6 +2074,15 @@ class ControllerUserAssets
     private function checkActionAccess(string $action): ?array
     {
         if (in_array($action, self::PUBLIC_ACTIONS, true)) {
+            return null;
+        }
+
+        if (in_array($action, self::NODE_ACTIONS, true)) {
+            $secret = $_POST['secret'] ?? null;
+            if (!is_string($secret) || empty($_ENV['VS_NODE_SECRET']) || !hash_equals($_ENV['VS_NODE_SECRET'], $secret)) {
+                http_response_code(403);
+                return ["success" => false, "message" => "forbidden"];
+            }
             return null;
         }
 
