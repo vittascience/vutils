@@ -45,12 +45,6 @@ class GenerativeAssets implements \JsonSerializable
     /**
      * @var string
      */
-    #[ORM\Column(name: 'ip_address', type: 'string', length: 255, nullable: true)]
-    private $ipAddress;
-
-    /**
-     * @var string
-     */
     #[ORM\Column(name: 'negative_prompt', type: 'text', nullable: false)]
     private $negativePrompt;
 
@@ -190,17 +184,6 @@ class GenerativeAssets implements \JsonSerializable
     public function setPrompt(string $prompt): self
     {
         $this->prompt = $prompt;
-        return $this;
-    }
-
-    public function getIpAddress(): ?string
-    {
-        return $this->ipAddress;
-    }
-
-    public function setIpAddress(?string $ipAddress): self
-    {
-        $this->ipAddress = $ipAddress;
         return $this;
     }
 
@@ -355,7 +338,6 @@ class GenerativeAssets implements \JsonSerializable
             'imageName' => $this->name,
             'createdAt' => $this->createdAt,
             'prompt' => $this->prompt,
-            'ipAddress' => $this->ipAddress,
             'negativePrompt' => $this->negativePrompt,
             'lang' => $this->lang,
             'width' => $this->width,
