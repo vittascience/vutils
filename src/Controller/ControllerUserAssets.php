@@ -745,10 +745,6 @@ class ControllerUserAssets
                     $user = array_key_exists('user', $_POST) ? (int)$_POST['user'] : null;
                     $prompt = array_key_exists('prompt', $_POST) ? $_POST['prompt'] : null;
                     $negativePrompt = array_key_exists('negativePrompt', $_POST) ? $_POST['negativePrompt'] : null;
-                    $ipAddress = array_key_exists('ipAddress', $_POST) ? $_POST['ipAddress'] : null;
-                    if ($ipAddress && !filter_var($ipAddress, FILTER_VALIDATE_IP)) {
-                        $ipAddress = null;
-                    }
                     $width = array_key_exists('width', $_POST) ? htmlspecialchars($_POST['width']) : null;
                     $height = array_key_exists('height', $_POST) ? htmlspecialchars($_POST['height']) : null;
                     $cfgScale = array_key_exists('cfgScale', $_POST) ? htmlspecialchars($_POST['cfgScale']) : null;
@@ -811,7 +807,6 @@ class ControllerUserAssets
                         $generativeAsset->setUser($userCheck);
                         $generativeAsset->setCreatedAt($dateNow);
                         $generativeAsset->setPrompt($prompt);
-                        $generativeAsset->setIpAddress($ipAddress);
                         $generativeAsset->setIsPublic($isPublic);
                         $generativeAsset->setNegativePrompt($negativePrompt);
                         $generativeAsset->setLang($lng);
