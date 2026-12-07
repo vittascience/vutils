@@ -1406,6 +1406,9 @@ class ControllerUserAssets
                 try {
                     $id = array_key_exists('id', $_POST) ? htmlspecialchars($_POST['id']) : null;
                     $asset = $this->entityManager->getRepository(GenerativeAssets::class)->findOneBy(['id' => $id]);
+                    if (!$asset || !$this->canSeeGenerativeAsset($asset)) {
+                        return ["success" => false, "message" => "not_found"];
+                    }
                     $creator = [];
                     if ($asset->getUser() != null) {
                         $creator['id'] = $asset->getUser()->getId();
@@ -1446,6 +1449,9 @@ class ControllerUserAssets
                     $asset = $this->entityManager->getRepository(GenerativeAssets::class)->findByArrayOfIds($ids);
                     $assets = [];
                     foreach ($asset as $a) {
+                        if (!$this->canSeeGenerativeAsset($a)) {
+                            continue;
+                        }
                         $creator = [];
                         if ($a->getUser() != null) {
                             $creator['id'] = $a->getUser()->getId();
@@ -2540,6 +2546,16 @@ class ControllerUserAssets
             return $test->getIsPublic();
         }
         return false;
+    }
+
+    // Private images (premium, reported, legacy anonymous) are only visible to their owner.
+    private function canSeeGenerativeAsset(GenerativeAssets $asset): bool
+    {
+        if ($asset->getIsPublic()) {
+            return true;
+        }
+        $owner = $asset->getUser();
+        return $owner !== null && !empty($_SESSION['id']) && $owner->getId() == $_SESSION['id'];
     }
 
     private function deleteMultipleAssetsS3($objects, $bucket)
