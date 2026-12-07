@@ -1723,6 +1723,61 @@ class ControllerUserAssets
                     ];
                 }
             },
+            "delete_generative_asset" => function () {
+                $id = array_key_exists('id', $_POST) ? intval($_POST['id']) : 0;
+
+                try {
+                    $user = $this->entityManager->getRepository(User::class)->findOneBy(['id' => $_SESSION['id']]);
+                    $generativeAsset = $this->entityManager->getRepository(GenerativeAssets::class)->findOneBy(['id' => $id, 'user' => $user]);
+
+                    if (!$user || !$generativeAsset) {
+                        return ["success" => false, "message" => "not_found"];
+                    }
+
+                    $keys = array_merge([$generativeAsset->getName()], explode(',', (string) $generativeAsset->getCreationSteps()));
+                    $objects = [];
+                    foreach (array_unique(array_map('trim', $keys)) as $key) {
+                        if (preg_match('/^[A-Za-z0-9_-][A-Za-z0-9._-]*$/', $key)) {
+                            $objects[] = ['Key' => $key];
+                        }
+                    }
+
+                    // Duplicated images reuse the original's files: keep them while another row points to them.
+                    $sharedCount = (int) $this->entityManager->getConnection()->executeQuery(
+                        "SELECT COUNT(*) FROM generative_assets g
+                         JOIN generative_assets o ON o.duplicate_key = g.duplicate_key AND o.name = g.name AND o.id <> g.id
+                         WHERE g.id = ?",
+                        [$generativeAsset->getId()]
+                    )->fetchOne();
+
+                    // Files go first: if S3 fails the row stays, so the owner can retry.
+                    if ($sharedCount === 0 && !empty($objects)) {
+                        $result = $this->clientS3->deleteObjects([
+                            'Bucket' => $this->bucketGenerativeAssets,
+                            'Delete' => ['Objects' => $objects, 'Quiet' => true],
+                        ]);
+                        if (!empty($result['Errors'])) {
+                            return ["success" => false, "message" => "storage_error"];
+                        }
+                    }
+
+                    // Likes removed explicitly, the image_id foreign key is missing on some databases.
+                    $this->entityManager->createQueryBuilder()
+                        ->delete(UserLikeImage::class, 'l')
+                        ->where('l.generativeAssets = :asset')
+                        ->setParameter('asset', $generativeAsset)
+                        ->getQuery()
+                        ->execute();
+                    $this->entityManager->remove($generativeAsset);
+                    $this->entityManager->flush();
+
+                    return ["success" => true, "message" => "deleted"];
+                } catch (S3Exception $e) {
+                    return ["success" => false, "message" => "storage_error"];
+                } catch (Exception $e) {
+                    return ["success" => false, "message" => $e->getMessage()];
+                }
+            },
             "get_all_competition" => function () {
                 try {
                     $competition = $this->entityManager->getRepository(Competitions::class)->getAllCompetitions();
