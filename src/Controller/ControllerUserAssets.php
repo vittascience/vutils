@@ -71,6 +71,10 @@ class ControllerUserAssets
         "get_list_of_anormal_assets",
         "update_validation_for_generative_asset",
         "admin-delete-from-scaleway",
+        "get_pending_generative_asset_reports",
+        "count_pending_generative_asset_reports",
+        "restore_reported_generative_asset",
+        "delete_reported_generative_asset",
     ];
     protected $clientS3;
     protected $bucket;
@@ -1748,46 +1752,7 @@ class ControllerUserAssets
                         return ["success" => false, "message" => "not_found"];
                     }
 
-                    $keys = array_merge([$generativeAsset->getName()], explode(',', (string) $generativeAsset->getCreationSteps()));
-                    $objects = [];
-                    foreach (array_unique(array_map('trim', $keys)) as $key) {
-                        if (preg_match('/^[A-Za-z0-9_-][A-Za-z0-9._-]*$/', $key)) {
-                            $objects[] = ['Key' => $key];
-                        }
-                    }
-
-                    // Duplicated images reuse the original's files: keep them while another row points to them.
-                    $sharedCount = (int) $this->entityManager->getConnection()->executeQuery(
-                        "SELECT COUNT(*) FROM generative_assets g
-                         JOIN generative_assets o ON o.duplicate_key = g.duplicate_key AND o.name = g.name AND o.id <> g.id
-                         WHERE g.id = ?",
-                        [$generativeAsset->getId()]
-                    )->fetchOne();
-
-                    // Files go first: if S3 fails the row stays, so the owner can retry.
-                    if ($sharedCount === 0 && !empty($objects)) {
-                        $result = $this->clientS3->deleteObjects([
-                            'Bucket' => $this->bucketGenerativeAssets,
-                            'Delete' => ['Objects' => $objects, 'Quiet' => true],
-                        ]);
-                        if (!empty($result['Errors'])) {
-                            return ["success" => false, "message" => "storage_error"];
-                        }
-                    }
-
-                    // Likes removed explicitly, the image_id foreign key is missing on some databases.
-                    $this->entityManager->createQueryBuilder()
-                        ->delete(UserLikeImage::class, 'l')
-                        ->where('l.generativeAssets = :asset')
-                        ->setParameter('asset', $generativeAsset)
-                        ->getQuery()
-                        ->execute();
-                    $this->entityManager->remove($generativeAsset);
-                    $this->entityManager->flush();
-
-                    return ["success" => true, "message" => "deleted"];
-                } catch (S3Exception $e) {
-                    return ["success" => false, "message" => "storage_error"];
+                    return $this->removeGenerativeAssetWithFiles($generativeAsset);
                 } catch (Exception $e) {
                     return ["success" => false, "message" => $e->getMessage()];
                 }
@@ -1843,6 +1808,126 @@ class ControllerUserAssets
                     $this->entityManager->flush();
 
                     return ["success" => true, "message" => "reported"];
+                } catch (Exception $e) {
+                    return ["success" => false, "message" => $e->getMessage()];
+                }
+            },
+            "get_pending_generative_asset_reports" => function () {
+                $page = max(1, intval($_POST['page'] ?? 1));
+                $limit = 20;
+
+                try {
+                    $reportRepository = $this->entityManager->getRepository(GenerativeAssetsReport::class);
+                    $rows = $reportRepository->createQueryBuilder('r')
+                        ->select('IDENTITY(r.generativeAsset) AS assetId, MAX(r.createdAt) AS lastReportAt, COUNT(r.id) AS reportCount')
+                        ->where('r.resolvedAt IS NULL')
+                        ->groupBy('r.generativeAsset')
+                        ->orderBy('lastReportAt', 'DESC')
+                        ->setFirstResult(($page - 1) * $limit)
+                        ->setMaxResults($limit)
+                        ->getQuery()
+                        ->getArrayResult();
+                    $total = $this->countPendingReportedAssets();
+
+                    $ids = array_map('intval', array_column($rows, 'assetId'));
+                    $assetsById = [];
+                    $reportsByAsset = [];
+                    if (!empty($ids)) {
+                        foreach ($this->entityManager->getRepository(GenerativeAssets::class)->findBy(['id' => $ids]) as $asset) {
+                            $assetsById[$asset->getId()] = $asset;
+                        }
+                        foreach ($reportRepository->findBy(['generativeAsset' => $ids, 'resolvedAt' => null], ['createdAt' => 'DESC']) as $report) {
+                            $reporter = $report->getUser();
+                            $reportsByAsset[$report->getGenerativeAsset()->getId()][] = [
+                                "reason" => $report->getReason(),
+                                "createdAt" => $report->getCreatedAt()->format('Y-m-d H:i:s'),
+                                "reporter" => [
+                                    "id" => $reporter->getId(),
+                                    "firstname" => $reporter->getFirstName(),
+                                    "surname" => $reporter->getSurname(),
+                                ],
+                            ];
+                        }
+                    }
+
+                    $items = [];
+                    foreach ($ids as $assetId) {
+                        if (!isset($assetsById[$assetId])) {
+                            continue;
+                        }
+                        $asset = $assetsById[$assetId];
+                        $owner = $asset->getUser();
+                        $items[] = [
+                            "id" => $asset->getId(),
+                            "url" => $this->bucketGenerativeAssetsEndpoint . $asset->getName(),
+                            "prompt" => $asset->getPrompt(),
+                            "createdAt" => $asset->getCreatedAt()->format('Y-m-d H:i:s'),
+                            "isPublic" => $asset->getIsPublic(),
+                            "creator" => $owner ? [
+                                "id" => $owner->getId(),
+                                "firstname" => $owner->getFirstName(),
+                                "surname" => $owner->getSurname(),
+                            ] : null,
+                            "reports" => $reportsByAsset[$assetId] ?? [],
+                        ];
+                    }
+
+                    return [
+                        "success" => true,
+                        "items" => $items,
+                        "total" => $total,
+                        "pages" => (int) ceil($total / $limit),
+                    ];
+                } catch (Exception $e) {
+                    return ["success" => false, "message" => $e->getMessage()];
+                }
+            },
+            "count_pending_generative_asset_reports" => function () {
+                try {
+                    return ["success" => true, "count" => $this->countPendingReportedAssets()];
+                } catch (Exception $e) {
+                    return ["success" => false, "message" => $e->getMessage()];
+                }
+            },
+            "restore_reported_generative_asset" => function () {
+                $id = array_key_exists('id', $_POST) ? intval($_POST['id']) : 0;
+
+                try {
+                    $generativeAsset = $this->entityManager->getRepository(GenerativeAssets::class)->findOneBy(['id' => $id]);
+                    if (!$generativeAsset) {
+                        return ["success" => false, "message" => "not_found"];
+                    }
+
+                    // Marked as reviewed too, so it does not come back in the legacy review queue.
+                    $generativeAsset->setIsPublic(true);
+                    $generativeAsset->setAdminReview(true);
+                    $this->entityManager->persist($generativeAsset);
+                    $this->entityManager->createQueryBuilder()
+                        ->update(GenerativeAssetsReport::class, 'r')
+                        ->set('r.resolvedAt', ':now')
+                        ->where('r.generativeAsset = :asset')
+                        ->andWhere('r.resolvedAt IS NULL')
+                        ->setParameter('now', new \DateTime('now', new \DateTimeZone('Europe/Paris')))
+                        ->setParameter('asset', $generativeAsset)
+                        ->getQuery()
+                        ->execute();
+                    $this->entityManager->flush();
+
+                    return ["success" => true, "message" => "restored"];
+                } catch (Exception $e) {
+                    return ["success" => false, "message" => $e->getMessage()];
+                }
+            },
+            "delete_reported_generative_asset" => function () {
+                $id = array_key_exists('id', $_POST) ? intval($_POST['id']) : 0;
+
+                try {
+                    $generativeAsset = $this->entityManager->getRepository(GenerativeAssets::class)->findOneBy(['id' => $id]);
+                    if (!$generativeAsset) {
+                        return ["success" => false, "message" => "not_found"];
+                    }
+
+                    return $this->removeGenerativeAssetWithFiles($generativeAsset);
                 } catch (Exception $e) {
                     return ["success" => false, "message" => $e->getMessage()];
                 }
@@ -2534,6 +2619,63 @@ class ControllerUserAssets
             return $test->getIsPublic();
         }
         return false;
+    }
+
+    // Deletes the files (unless a duplicated row still uses them), then likes, reports and the row.
+    private function removeGenerativeAssetWithFiles(GenerativeAssets $generativeAsset): array
+    {
+        $keys = array_merge([$generativeAsset->getName()], explode(',', (string) $generativeAsset->getCreationSteps()));
+        $objects = [];
+        foreach (array_unique(array_map('trim', $keys)) as $key) {
+            if (preg_match('/^[A-Za-z0-9_-][A-Za-z0-9._-]*$/', $key)) {
+                $objects[] = ['Key' => $key];
+            }
+        }
+
+        $sharedCount = (int) $this->entityManager->getConnection()->executeQuery(
+            "SELECT COUNT(*) FROM generative_assets g
+             JOIN generative_assets o ON o.duplicate_key = g.duplicate_key AND o.name = g.name AND o.id <> g.id
+             WHERE g.id = ?",
+            [$generativeAsset->getId()]
+        )->fetchOne();
+
+        // Files go first: if S3 fails the row stays, so the deletion can be retried.
+        if ($sharedCount === 0 && !empty($objects)) {
+            try {
+                $result = $this->clientS3->deleteObjects([
+                    'Bucket' => $this->bucketGenerativeAssets,
+                    'Delete' => ['Objects' => $objects, 'Quiet' => true],
+                ]);
+            } catch (S3Exception $e) {
+                return ["success" => false, "message" => "storage_error"];
+            }
+            if (!empty($result['Errors'])) {
+                return ["success" => false, "message" => "storage_error"];
+            }
+        }
+
+        // Children removed explicitly, foreign keys are missing on some databases.
+        foreach ([UserLikeImage::class => 'generativeAssets', GenerativeAssetsReport::class => 'generativeAsset'] as $entity => $field) {
+            $this->entityManager->createQueryBuilder()
+                ->delete($entity, 'c')
+                ->where("c.$field = :asset")
+                ->setParameter('asset', $generativeAsset)
+                ->getQuery()
+                ->execute();
+        }
+        $this->entityManager->remove($generativeAsset);
+        $this->entityManager->flush();
+
+        return ["success" => true, "message" => "deleted"];
+    }
+
+    private function countPendingReportedAssets(): int
+    {
+        return (int) $this->entityManager->getRepository(GenerativeAssetsReport::class)->createQueryBuilder('r')
+            ->select('COUNT(DISTINCT r.generativeAsset)')
+            ->where('r.resolvedAt IS NULL')
+            ->getQuery()
+            ->getSingleScalarResult();
     }
 
     // Private images (premium, reported, legacy anonymous) are only visible to their owner.
