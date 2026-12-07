@@ -46,6 +46,7 @@ class GenerativeAssetsRepository extends EntityRepository
                      CAST(COALESCE(?, 0) AS CHAR)
                  ))
                  AND g.creation_steps IS NOT NULL
+                 AND g.is_public = 1
                  ORDER BY g.created_at DESC",
                 $rsm
             )
