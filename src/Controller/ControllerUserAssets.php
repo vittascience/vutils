@@ -1742,8 +1742,16 @@ class ControllerUserAssets
                         }
                     }
 
+                    // Duplicated images reuse the original's files: keep them while another row points to them.
+                    $sharedCount = (int) $this->entityManager->getConnection()->executeQuery(
+                        "SELECT COUNT(*) FROM generative_assets g
+                         JOIN generative_assets o ON o.duplicate_key = g.duplicate_key AND o.name = g.name AND o.id <> g.id
+                         WHERE g.id = ?",
+                        [$generativeAsset->getId()]
+                    )->fetchOne();
+
                     // Files go first: if S3 fails the row stays, so the owner can retry.
-                    if (!empty($objects)) {
+                    if ($sharedCount === 0 && !empty($objects)) {
                         $result = $this->clientS3->deleteObjects([
                             'Bucket' => $this->bucketGenerativeAssets,
                             'Delete' => ['Objects' => $objects, 'Quiet' => true],
