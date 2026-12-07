@@ -13,6 +13,7 @@ use OpenStack\Identity\v3\Api;
 use Aws\S3\Exception\S3Exception;
 use Utils\Entity\GenerativeAssets;
 use Utils\Entity\UserLikeImage;
+use Utils\Entity\GenerativeAssetsReport;
 use Utils\Entity\Competitions;
 use Utils\Entity\Games;
 use Utils\Traits\UtilsAssetsTrait;
@@ -60,6 +61,7 @@ class ControllerUserAssets
         "update-audio-tts",
         "delete-audio-tts",
     ];
+    protected const REPORTS_PER_HOUR = 5;
     protected const ADMIN_ACTIONS = [
         "get_list_of_non_reviewed_generative_assets",
         "get_total_page_of_non_reviewed_generative_assets",
@@ -1678,6 +1680,12 @@ class ControllerUserAssets
                     }
 
                     $newVisibility = !$generativeAsset->getIsPublic();
+                    if ($newVisibility) {
+                        $pendingReport = $this->entityManager->getRepository(GenerativeAssetsReport::class)->findOneBy(['generativeAsset' => $generativeAsset, 'resolvedAt' => null]);
+                        if ($pendingReport) {
+                            return ["success" => false, "message" => "under_review"];
+                        }
+                    }
                     $generativeAsset->setIsPublic($newVisibility);
 
                     $this->entityManager->persist($generativeAsset);
@@ -1774,6 +1782,61 @@ class ControllerUserAssets
                     return ["success" => true, "message" => "deleted"];
                 } catch (S3Exception $e) {
                     return ["success" => false, "message" => "storage_error"];
+                } catch (Exception $e) {
+                    return ["success" => false, "message" => $e->getMessage()];
+                }
+            },
+            "report_generative_asset" => function () {
+                $id = array_key_exists('id', $_POST) ? intval($_POST['id']) : 0;
+                $reason = array_key_exists('reason', $_POST) ? trim((string) $_POST['reason']) : '';
+
+                try {
+                    $user = $this->entityManager->getRepository(User::class)->findOneBy(['id' => $_SESSION['id']]);
+                    if (!$user) {
+                        return ["success" => false, "message" => "not_connected"];
+                    }
+
+                    $reasonLength = mb_strlen($reason);
+                    if ($reasonLength < 5 || $reasonLength > 500) {
+                        return ["success" => false, "message" => "invalid_reason"];
+                    }
+
+                    $generativeAsset = $this->entityManager->getRepository(GenerativeAssets::class)->findOneBy(['id' => $id, 'isPublic' => true]);
+                    if (!$generativeAsset) {
+                        return ["success" => false, "message" => "not_found"];
+                    }
+
+                    $reportRepository = $this->entityManager->getRepository(GenerativeAssetsReport::class);
+                    if ($reportRepository->findOneBy(['generativeAsset' => $generativeAsset, 'user' => $user])) {
+                        return ["success" => false, "message" => "already_reported"];
+                    }
+
+                    $now = new \DateTime('now', new \DateTimeZone('Europe/Paris'));
+                    $recentReports = (int) $reportRepository->createQueryBuilder('r')
+                        ->select('COUNT(r.id)')
+                        ->where('r.user = :user')
+                        ->andWhere('r.createdAt > :since')
+                        ->setParameter('user', $user)
+                        ->setParameter('since', (clone $now)->modify('-1 hour'))
+                        ->getQuery()
+                        ->getSingleScalarResult();
+                    if ($recentReports >= self::REPORTS_PER_HOUR) {
+                        return ["success" => false, "message" => "rate_limited"];
+                    }
+
+                    $report = new GenerativeAssetsReport();
+                    $report->setGenerativeAsset($generativeAsset);
+                    $report->setUser($user);
+                    $report->setReason($reason);
+                    $report->setCreatedAt($now);
+                    // Hidden right away, pending moderation.
+                    $generativeAsset->setIsPublic(false);
+
+                    $this->entityManager->persist($report);
+                    $this->entityManager->persist($generativeAsset);
+                    $this->entityManager->flush();
+
+                    return ["success" => true, "message" => "reported"];
                 } catch (Exception $e) {
                     return ["success" => false, "message" => $e->getMessage()];
                 }
