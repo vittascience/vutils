@@ -33,7 +33,7 @@ class UserImg
     /**
      * @var bool
      */
-    #[ORM\Column(name: 'is_public', type: 'boolean', nullable: true)]
+    #[ORM\Column(name: 'is_public', type: 'boolean', options: ['default' => false])]
     private $isPublic;
 
 

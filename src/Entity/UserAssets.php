@@ -33,7 +33,7 @@ class UserAssets
     /**
      * @var bool
      */
-    #[ORM\Column(name: 'is_public', type: 'boolean', nullable: true)]
+    #[ORM\Column(name: 'is_public', type: 'boolean')]
     private $isPublic;
 
 

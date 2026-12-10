@@ -5,10 +5,11 @@ namespace Utils;
 require_once(__DIR__ . "/../vendor/autoload.php");
 
 use DateTime;
-use DAO\UserDAO;
+use User\Entity\ConnectionToken;
+use User\Entity\Regular;
+use User\Entity\User;
+use User\Entity\UserLoginAttempt;
 use Dotenv\Dotenv;
-use DAO\UserLoginAttemptDAO;
-use Database\DataBaseManager;
 use Otp\Otp;
 use Otp\GoogleAuthenticator;
 use ParagonIE\ConstantTime\Encoding;
@@ -44,158 +45,133 @@ class ConnectionManager
             : 120;
     }
 
+    private function em()
+    {
+        return EntityManagerProvider::get();
+    }
+
     private function checkToken($userId, $token)
     {
-        $connectionToken = DataBaseManager::getSharedInstance()
-            ->get("SELECT * FROM connection_tokens WHERE user_ref = ? AND token = ? AND is_expired = 0", [$userId, $token]);
-
-        if ($connectionToken) {
-            return true;
-        }
-        return false;
+        return $this->em()->getRepository(ConnectionToken::class)->isActive((int) $userId, (string) $token);
     }
 
     public function getToken($userId)
     {
-        return DataBaseManager::getSharedInstance()
-            ->get("SELECT * FROM connection_tokens WHERE user_ref = ?", [$userId]);
+        return $this->em()->getRepository(ConnectionToken::class)->rowOf((int) $userId);
+    }
+
+    /** Valeur du jeton du compte, ou null : elle sert aussi de secret CSRF des formulaires du profil. */
+    public function tokenOf($userId): ?string
+    {
+        return $this->em()->getRepository(ConnectionToken::class)->tokenOf((int) $userId);
     }
 
     public function checkLogin($identifier, $password, $totp_code = false)
     {
-        // initialise error array with default value
         $this->errorResponse = ["success" => false];
 
-        $regular = DataBaseManager::getSharedInstance()
-            ->get("SELECT * FROM user_regulars WHERE email = ?", [$identifier]);
+        $regular = $this->em()->getRepository(Regular::class)->findOneByEmail((string) $identifier);
+        if (!$regular) {
+            $this->errorResponse['error'] = "user_not_found";
+            return $this->errorResponse;
+        }
+        $email = $regular->getEmail();
 
-        if ($regular) {
-
-            // get the failed attempts data if any
-            $failedAttempts = UserLoginAttemptDAO::getSharedInstance()
-                ->getLoginAttemptsDataByEmail($regular['email']);
-
-            // the regular user reached the max amount of tries
-            if ($failedAttempts && $failedAttempts['count'] >= $this->failedLoginMaxTries) {
-
-                // the waiting time before a new try still runs
-                if (time() < $failedAttempts['can_not_login_before']) {
-
-                    // create and send the response back
-                    $this->errorResponse['error'] = "wrong_credentials";
-                    $this->errorResponse['failedLoginAttempts'] = $failedAttempts['count'];
-                    $this->errorResponse['canNotLoginBefore'] = $failedAttempts['can_not_login_before'];
-                    return $this->errorResponse;
-                }
-
-                // the waiting time is over, remove login attempts form users_login_attempts table
-                UserLoginAttemptDAO::getSharedInstance()->resetLoginAttemptsByEmail($regular['email']);
+        $lock = $this->em()->getRepository(UserLoginAttempt::class)->lockState($email);
+        if ($lock && $lock['count'] >= $this->failedLoginMaxTries) {
+            if (time() < $lock['canNotLoginBefore']) {
+                $this->errorResponse['error'] = "wrong_credentials";
+                $this->errorResponse['failedLoginAttempts'] = $lock['count'];
+                $this->errorResponse['canNotLoginBefore'] = $lock['canNotLoginBefore'];
+                return $this->errorResponse;
             }
+            $this->clearFailedAttempts($email);
+        }
 
+        $user = $regular->getUser();
+        if (!$user) {
+            $this->errorResponse['error'] = "user_not_found";
+            return $this->errorResponse;
+        }
 
-
-            // get the user from users table
-            $user = DataBaseManager::getSharedInstance()
-                ->get("SELECT * FROM users WHERE id = ?  ", [$regular["id"]]);
-
-            // no user found, return an error
-            if (empty($user)) {
-                $this->errorResponse['error'] = "user_not_found";
+        if (password_verify((string) $password, (string) $user->getPassword())) {
+            if (!$regular->isActive()) {
+                $this->saveFailedLoginAttempt($email);
+                $this->errorResponse['error'] = "user_not_active";
                 return $this->errorResponse;
             }
 
-            if (password_verify($password, $user["password"])) {
-
-                // the regular user account is not activated yet
-                if ($regular['is_active'] == 0) {
-
-                    // save a failed login attempt in db, create and send back the response
-                    $this->saveFailedLoginAttempt($regular['email']);
-                    $this->errorResponse['error'] = "user_not_active";
+            if ((string) $user->getTotpSecret() !== '') {
+                if (empty($totp_code)) {
+                    $this->errorResponse['error'] = "totp_code_required";
                     return $this->errorResponse;
                 }
-
-                //check if the user has 2FA enabled
-                if ($user["totp_secret"] != null) {
-                    if (empty($totp_code)) {
-                        $this->errorResponse['error'] = "totp_code_required";
-                        return $this->errorResponse;
-                    }
-                    $otp = new Otp();
-                    if (!$otp->checkTotp(Encoding::base32DecodeUpper($user["totp_secret"]), $totp_code)) {
-                        // counted like a wrong password, otherwise the 2FA code can be brute-forced once the password is known
-                        $this->saveFailedLoginAttempt($regular['email']);
-                        $this->errorResponse['error'] = "wrong_totp_code";
-                        return $this->errorResponse;
-                    }
-                }
-                // password verified, create the token
-                $token = $this->createToken($user["id"]);
-                if ($token !== false) {
-                    // remove failed login attemps if any to clean to users_login_attempts table and send data back
-                    UserLoginAttemptDAO::getSharedInstance()->resetLoginAttemptsByEmail($regular['email']);
-                    return [$user["id"], $token];
+                $otp = new Otp();
+                if (!$otp->checkTotp(Encoding::base32DecodeUpper($user->getTotpSecret()), $totp_code)) {
+                    // compté comme un mauvais mot de passe : sinon le code 2FA se devine par force brute une fois le mot de passe connu
+                    $this->saveFailedLoginAttempt($email);
+                    $this->errorResponse['error'] = "wrong_totp_code";
+                    return $this->errorResponse;
                 }
             }
-
-            // password has not been verified, return an error
-            $this->saveFailedLoginAttempt($regular['email']);
-            $this->errorResponse['error'] = "wrong_credentials";
-            return $this->errorResponse;
-        } else {
-            // no regular user found, return an error
-            $this->errorResponse['error'] =  "user_not_found";
-            return $this->errorResponse;
+            $token = $this->createToken($user->getId());
+            if ($token !== false) {
+                $this->clearFailedAttempts($email);
+                return [$user->getId(), $token];
+            }
         }
+
+        $this->saveFailedLoginAttempt($email);
+        $this->errorResponse['error'] = "wrong_credentials";
+        return $this->errorResponse;
     }
 
     private function createToken($id)
     {
         try {
-            $successDeletion = DataBaseManager::getSharedInstance()->exec("DELETE FROM connection_tokens WHERE user_ref = ?", [$id]);
-            if (!$successDeletion) {
-                return false;
-            }
-
-            $token = bin2hex(random_bytes(32));
-            $res = DataBaseManager::getSharedInstance()->exec("INSERT INTO connection_tokens (token,user_ref) VALUES (?, ?)", [$token, $id]);
-            if ($res) {
-                return $token;
-            }
-        } catch (\Exception $e) {
+            return $this->em()->getRepository(ConnectionToken::class)->renew((int) $id);
+        } catch (\Throwable $e) {
             return false;
         }
-
-        return false;
     }
 
     public function deleteToken($id, $token)
     {
         unset($_SESSION["id"]);
-        return DataBaseManager::getSharedInstance()
-            ->exec(
-                "UPDATE connection_tokens SET is_expired = 1 WHERE user_ref = ? AND token = ?",
-                [$id, $token]
-            );
+        $this->em()->getRepository(ConnectionToken::class)->expire((int) $id, (string) $token);
+        return true;
     }
 
     public function checkConnected()
     {
         if (isset($_SESSION["id"])) {
-            return UserDAO::getSharedInstance()->getUser($_SESSION["id"]);
+            return $this->em()->getRepository(User::class)->findAccount($_SESSION["id"]) ?? false;
         }
+        return false;
+    }
+
+    /** Trop d'échecs récents pour cette clé (e-mail, pseudo d'élève, action sensible) ; une attente écoulée remet le compteur à zéro. */
+    public function isLocked(string $key): bool
+    {
+        $lock = $this->em()->getRepository(UserLoginAttempt::class)->lockState($key);
+        if (!$lock || $lock['count'] < $this->failedLoginMaxTries) {
+            return false;
+        }
+        if (time() < $lock['canNotLoginBefore']) {
+            return true;
+        }
+        $this->clearFailedAttempts($key);
         return false;
     }
 
     public function saveFailedLoginAttempt($email)
     {
-        $registrationTime = time();
-        $canNotLoginBefore = $registrationTime + $this->waitingTimeBeforeNewLogin;
-        $userLoginAttempt = new \stdClass();
-        $userLoginAttempt->email = $email;
-        $userLoginAttempt->registrationTime = $registrationTime;
-        $userLoginAttempt->canNotLoginBefore = $canNotLoginBefore;
+        $now = time();
+        $this->em()->getRepository(UserLoginAttempt::class)->record((string) $email, $now, $now + $this->waitingTimeBeforeNewLogin);
+    }
 
-        UserLoginAttemptDAO::getSharedInstance()->insert($userLoginAttempt);
+    public function clearFailedAttempts(string $key): void
+    {
+        $this->em()->getRepository(UserLoginAttempt::class)->clear($key);
     }
 }

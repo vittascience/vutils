@@ -5,7 +5,7 @@ namespace Utils;
 require_once(__DIR__ . "/../vendor/autoload.php");
 
 use Dotenv\Dotenv;
-use Database\DataBaseManager;
+use User\Entity\MobileDeviceToken;
 
 /**
  * Mobile app only — issues and validates long-lived, per-device tokens
@@ -48,21 +48,10 @@ class DeviceTokenManager
     public function issueToken($userId, $deviceId, $deviceName = null, $platform = null)
     {
         try {
-            $token = bin2hex(random_bytes(32));
-            $res = DataBaseManager::getSharedInstance()->exec(
-                "INSERT INTO mobile_device_tokens (user_ref, token, device_id, device_name, platform, date_inserted, last_used_at, revoked_at)
-                 VALUES (?, ?, ?, ?, ?, NOW(), NOW(), NULL)
-                 ON DUPLICATE KEY UPDATE token = VALUES(token), device_name = VALUES(device_name), platform = VALUES(platform), last_used_at = NOW(), revoked_at = NULL",
-                [$userId, $token, $deviceId, $deviceName, $platform]
-            );
-            if ($res) {
-                return $token;
-            }
+            return $this->repository()->issue((int) $userId, (string) $deviceId, $deviceName, $platform);
         } catch (\Exception $e) {
             return false;
         }
-
-        return false;
     }
 
     /**
@@ -73,26 +62,13 @@ class DeviceTokenManager
      */
     public function validateToken($token)
     {
-        $row = DataBaseManager::getSharedInstance()
-            ->get("SELECT * FROM mobile_device_tokens WHERE token = ? AND revoked_at IS NULL", [$token]);
-
-        if (!$row) {
-            return null;
-        }
-
-        DataBaseManager::getSharedInstance()
-            ->exec("UPDATE mobile_device_tokens SET last_used_at = NOW() WHERE id = ?", [$row['id']]);
-
-        return intval($row['user_ref']);
+        return $this->repository()->ownerOf((string) $token);
     }
 
     public function revokeToken($userId, $token)
     {
-        return DataBaseManager::getSharedInstance()
-            ->exec(
-                "UPDATE mobile_device_tokens SET revoked_at = NOW() WHERE user_ref = ? AND token = ? AND revoked_at IS NULL",
-                [$userId, $token]
-            );
+        $this->repository()->revoke((int) $userId, (string) $token);
+        return true;
     }
 
     /**
@@ -101,10 +77,12 @@ class DeviceTokenManager
      */
     public function revokeAllForUser($userId)
     {
-        return DataBaseManager::getSharedInstance()
-            ->exec(
-                "UPDATE mobile_device_tokens SET revoked_at = NOW() WHERE user_ref = ? AND revoked_at IS NULL",
-                [$userId]
-            );
+        $this->repository()->revokeAll((int) $userId);
+        return true;
+    }
+
+    private function repository()
+    {
+        return EntityManagerProvider::get()->getRepository(MobileDeviceToken::class);
     }
 }

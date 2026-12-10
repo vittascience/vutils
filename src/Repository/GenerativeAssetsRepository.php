@@ -54,7 +54,7 @@ class GenerativeAssetsRepository extends EntityRepository
             ->getResult();
     }
     
-    public function getAllAssetsWithPrefix(String $prefix, User $user = null) {
+    public function getAllAssetsWithPrefix(string $prefix, ?User $user = null) {
         $prefixWithPercent = '%' . $prefix . '%';
         $qb = $this->getEntityManager()->createQueryBuilder();
         $qb->select('g')

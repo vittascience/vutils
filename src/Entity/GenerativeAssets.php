@@ -8,6 +8,7 @@ use Doctrine\ORM\Mapping as ORM;
 
 
 #[ORM\Table(name: 'generative_assets')]
+#[ORM\Index(name: 'idx_generative_assets_duplicate_key', columns: ['duplicate_key'])]
 #[ORM\Entity(repositoryClass: \Utils\Repository\GenerativeAssetsRepository::class)]
 class GenerativeAssets implements \JsonSerializable
 {
@@ -33,25 +34,25 @@ class GenerativeAssets implements \JsonSerializable
     /**
      * @var datetime
      */
-    #[ORM\Column(name: 'created_at', type: 'datetime', nullable: true)]
+    #[ORM\Column(name: 'created_at', type: 'datetime')]
     private $createdAt;
 
     /**
      * @var string
      */
-    #[ORM\Column(name: 'prompt', type: 'text', nullable: false)]
+    #[ORM\Column(name: 'prompt', type: 'text', length: 65535, nullable: false)]
     private $prompt;
 
     /**
      * @var string
      */
-    #[ORM\Column(name: 'negative_prompt', type: 'text', nullable: false)]
+    #[ORM\Column(name: 'negative_prompt', type: 'text', length: 65535, nullable: false)]
     private $negativePrompt;
 
     /**
      * @var string
      */
-    #[ORM\Column(name: 'lang', type: 'string', length: 2, nullable: true)]
+    #[ORM\Column(name: 'lang', type: 'string', length: 20, nullable: true)]
     private $lang;
 
     /**
@@ -69,7 +70,7 @@ class GenerativeAssets implements \JsonSerializable
     /**
      * @var float
      */
-    #[ORM\Column(name: 'cfg_scale', type: 'integer', nullable: true)]
+    #[ORM\Column(name: 'cfg_scale', type: 'smallfloat', nullable: true)]
     private $cfgScale;
 
     /**
@@ -94,19 +95,19 @@ class GenerativeAssets implements \JsonSerializable
     /**
      * @var boolean
      */
-    #[ORM\Column(name: 'admin_review', type: 'boolean', nullable: true)]
+    #[ORM\Column(name: 'admin_review', type: 'boolean', nullable: true, options: ['default' => false])]
     private $adminReview;
 
     /**
      * @var string
      */
-    #[ORM\Column(name: 'creation_steps', type: 'string', length: 1000, nullable: true)]
+    #[ORM\Column(name: 'creation_steps', type: 'text', length: 65535, nullable: true)]
     private $creationSteps;
 
     /**
      * @var boolean
      */
-    #[ORM\Column(name: 'is_competition', type: 'boolean', nullable: true)]
+    #[ORM\Column(name: 'is_competition', type: 'boolean', nullable: true, options: ['default' => false])]
     private $isCompetition;
     /**
      * @var integer
@@ -117,8 +118,12 @@ class GenerativeAssets implements \JsonSerializable
     /**
      * @var string
      */
-    #[ORM\Column(name: 'time', type: 'string', length: 255, nullable: true)]
+    #[ORM\Column(name: 'time', type: 'text', length: 65535, nullable: true)]
     private $time;
+
+    /** Empreinte calculée par MySQL (prompt et réglages) pour retrouver une génération identique. */
+    #[ORM\Column(name: 'duplicate_key', type: 'string', length: 32, nullable: true, insertable: false, updatable: false, options: ['fixed' => true], columnDefinition: "CHAR(32) GENERATED ALWAYS AS (MD5(CONCAT_WS('|', prompt, COALESCE(negative_prompt, ''), COALESCE(model_name, ''), CAST(COALESCE(witdh, 0) AS CHAR), CAST(COALESCE(height, 0) AS CHAR), CAST(COALESCE(cfg_scale, 0) AS CHAR)))) STORED", generated: 'ALWAYS')]
+    private $duplicateKey;
 
     /**
      * @return Integer

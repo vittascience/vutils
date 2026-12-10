@@ -13,7 +13,7 @@ class Competitions
     #[ORM\Column(type: 'integer')]
     private int $id;
 
-    #[ORM\Column(type: 'string')]
+    #[ORM\Column(type: 'string', length: 100)]
     #[ORM\GeneratedValue]
     private $name;
 

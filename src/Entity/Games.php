@@ -32,7 +32,7 @@ class Games
        return $this->prompt;
    }
 
-       #[ORM\Column(type: 'string')]
+       #[ORM\Column(type: 'string', length: 100)]
     #[ORM\GeneratedValue]
     private $image;
 
